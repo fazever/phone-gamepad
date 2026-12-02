@@ -4,19 +4,25 @@
 
 ## 特性
 
-- **零手机 App 安装**：手机端纯 HTML5 单文件实现，支持多点触控、全屏、屏幕常亮与按键/游戏震动回传。
+- **零手机 App 安装**：纯 HTML5 / CSS / JS 实现，无外部 CDN 依赖，离线可用，支持多点触控、全屏、屏幕常亮与按键/游戏震动回传。
+- **14 字节紧凑二进制协议**：采用定长 `ArrayBuffer`（`<HhhhhBBH`）+ 变更脏检查合并发送，高频摇杆、线性扳机与陀螺仪上报几乎零 GC 抖动。
 - **原生 Xbox 360 手柄模拟**：基于 Windows `ViGEmBus` + `vgamepad`，Steam、Epic、Xbox Game Pass、独立游戏与模拟器开箱即认。
 - **USB 有线超低延迟**：Android 手机连接数据线后，启动脚本自动配置 `adb reverse tcp:8765 tcp:8765` 并自动打开手柄页面，延迟低至 `1~3 ms`。
-- **双布局自由切换**：
-  - **标准模式 (Xbox)**：双模拟摇杆 + 十字键 + ABXY + LB/RB/LT/RT + L3/R3 + View/Menu，适配各类 3D/动作/RPG 游戏。
-  - **精简模式 (2D)**：隐藏右摇杆与 L3/R3、放大主按键，支持滑动式十字键，适合 2D 平台跳跃、格斗与复古模拟器游戏。
+- **可视化自定义拖拽布局**：
+  - 点击顶栏「布局」即可拖动任意控件位置、调节缩放（`0.6x ~ 1.6x`）与透明度，持久化保存到本地。
+  - 内置 3 套可独立定制与重置的预设：**标准 Xbox**、**2D 精简**、**赛车/体感**。
+- **高级操控增强（全部按需开启，未开启零开销）**：
+  - **浮动左摇杆**：手指落点即为圆心，松手自动复位，盲操不偏移。
+  - **滑动条式压感扳机 (LT / RT)**：可一键切换为线性滑动条，输出 `0% ~ 100%` 连续油门/刹车/蓄力。
+  - **自定义宏按键与连发 (Turbo)**：支持任意多键组合（`A/B/X/Y/LB/RB/LT/RT/L3/R3`）与可调频率（`4 ~ 25 Hz`）自动连发，宏按键同样支持自由拖拽布局。
+  - **陀螺仪体感**：可选映射到左摇杆（赛车转向）或右摇杆（视角/瞄准微调），支持灵敏度调节、轴反转与一键归零校准。
 - **断线自动复位**：手机切后台或断开连接时自动释放所有按键与摇杆，防止角色卡方向。
 
 ## 架构概览
 
 ```text
-手机浏览器 (web/index.html)
-    │  WebSocket (USB adb reverse 或 局域网 Wi-Fi, 端口 8765)
+手机浏览器 (web/index.html + style.css + app.js)
+    │  WebSocket 14-byte Binary Frame (USB adb reverse 或 Wi-Fi, 端口 8765)
     ▼
 PC 服务端 (server.py: 单端口同时承载 HTTP 页面 + WebSocket)
     │  vgamepad -> ViGEmBus 驱动
@@ -56,9 +62,11 @@ python -m venv .venv
 
 ```text
 phone-gamepad/
-├── server.py            # PC 端 HTTP + WebSocket 服务与虚拟手柄桥接
+├── server.py            # PC 端 HTTP + WebSocket (Binary v1) 服务与虚拟手柄桥接
 ├── web/
-│   └── index.html       # 手机端响应式多点触控虚拟手柄界面
+│   ├── index.html       # 手机端手柄页面与设置抽屉
+│   ├── style.css        # 响应式暗色 HUD 与压感扳机/编辑器样式
+│   └── app.js           # 二进制协议、布局编辑器、浮动摇杆、宏/连发与陀螺仪
 ├── start.ps1            # 自动检测 ADB、配置 USB 转发并启动服务
 ├── 启动手机手柄.bat     # Windows 一键双击启动入口
 ├── requirements.txt     # Python 依赖

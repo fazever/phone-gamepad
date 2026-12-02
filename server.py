@@ -1,9 +1,9 @@
+import argparse
 import asyncio
 import json
 import mimetypes
-import os
 import socket
-import sys
+import struct
 import time
 from http import HTTPStatus
 from pathlib import Path
@@ -22,26 +22,34 @@ else:
 
 
 WEB_DIR = Path(__file__).parent / "web"
-HOST = "0.0.0.0"
-PORT = 8765
+DEFAULT_HOST = "0.0.0.0"
+DEFAULT_PORT = 8765
 
+# 标准 Xbox 360 按键位掩码（与前端二进制协议一一对应）
 BUTTON_MAP = {
-    "A": 0x1000,
-    "B": 0x2000,
-    "X": 0x4000,
-    "Y": 0x8000,
-    "LB": 0x0100,
-    "RB": 0x0200,
-    "BACK": 0x0020,
-    "START": 0x0010,
-    "GUIDE": 0x0400,
-    "LS": 0x0040,
-    "RS": 0x0080,
     "DPAD_UP": 0x0001,
     "DPAD_DOWN": 0x0002,
     "DPAD_LEFT": 0x0004,
     "DPAD_RIGHT": 0x0008,
+    "START": 0x0010,
+    "BACK": 0x0020,
+    "LS": 0x0040,
+    "RS": 0x0080,
+    "LB": 0x0100,
+    "RB": 0x0200,
+    "GUIDE": 0x0400,
+    "A": 0x1000,
+    "B": 0x2000,
+    "X": 0x4000,
+    "Y": 0x8000,
 }
+
+# 14 字节紧凑二进制帧格式（小端序）:
+#   uint16 buttons_mask (2B)
+#   int16  lx, ly, rx, ry (-32767..32767) (8B)
+#   uint8  lt, rt (0..255) (2B)
+#   uint16 seq (保留/扩展) (2B)
+BINARY_FRAME_STRUCT = struct.Struct("<HhhhhBBH")
 
 
 def get_lan_ip() -> str:
@@ -58,7 +66,7 @@ class VirtualGamepadBridge:
         self.loop = loop
         self.clients: set = set()
         self.gamepad = None
-        self.pressed_buttons: set[str] = set()
+        self.current_mask: int = 0
         self.dry_run = False
 
         if vg is None:
@@ -97,29 +105,54 @@ class VirtualGamepadBridge:
         except Exception:
             pass
 
-    def apply_state(self, data: dict):
+    def _apply_button_mask(self, new_mask: int):
+        changed = self.current_mask ^ new_mask
+        if not changed:
+            return
+        gp = self.gamepad
+        for code in BUTTON_MAP.values():
+            if changed & code:
+                if new_mask & code:
+                    gp.press_button(button=code)
+                else:
+                    gp.release_button(button=code)
+        self.current_mask = new_mask
+
+    def apply_binary_frame(self, payload: bytes):
+        """处理 14 字节超低延迟二进制控制帧。"""
+        if self.dry_run or self.gamepad is None:
+            return
+        if len(payload) != BINARY_FRAME_STRUCT.size:
+            return
+
+        mask, lx, ly, rx, ry, lt, rt, _seq = BINARY_FRAME_STRUCT.unpack(payload)
+        gp = self.gamepad
+        self._apply_button_mask(mask)
+        gp.left_joystick(x_value=lx, y_value=ly)
+        gp.right_joystick(x_value=rx, y_value=ry)
+        gp.left_trigger(value=lt)
+        gp.right_trigger(value=rt)
+        gp.update()
+
+    def apply_json_state(self, data: dict):
+        """兼容 JSON 控制帧。"""
         if self.dry_run or self.gamepad is None:
             return
 
         gp = self.gamepad
-
-        # 1. 更新按键
         buttons = data.get("buttons")
         if isinstance(buttons, dict):
+            new_mask = self.current_mask
             for name, pressed in buttons.items():
                 code = BUTTON_MAP.get(name)
                 if code is None:
                     continue
                 if pressed:
-                    if name not in self.pressed_buttons:
-                        gp.press_button(button=code)
-                        self.pressed_buttons.add(name)
+                    new_mask |= code
                 else:
-                    if name in self.pressed_buttons:
-                        gp.release_button(button=code)
-                        self.pressed_buttons.discard(name)
+                    new_mask &= ~code
+            self._apply_button_mask(new_mask)
 
-        # 2. 更新摇杆 (-1.0 ~ 1.0)
         if "lx" in data or "ly" in data:
             lx = max(-1.0, min(1.0, float(data.get("lx", 0.0))))
             ly = max(-1.0, min(1.0, float(data.get("ly", 0.0))))
@@ -130,7 +163,6 @@ class VirtualGamepadBridge:
             ry = max(-1.0, min(1.0, float(data.get("ry", 0.0))))
             gp.right_joystick_float(x_value_float=rx, y_value_float=ry)
 
-        # 3. 更新扳机 (0.0 ~ 1.0)
         if "lt" in data:
             lt = max(0.0, min(1.0, float(data.get("lt", 0.0))))
             gp.left_trigger_float(value_float=lt)
@@ -142,7 +174,7 @@ class VirtualGamepadBridge:
         gp.update()
 
     def reset(self):
-        self.pressed_buttons.clear()
+        self.current_mask = 0
         if self.gamepad is not None:
             self.gamepad.reset()
             self.gamepad.update()
@@ -152,7 +184,7 @@ def serve_static_http(connection, request):
     """在同一个端口上同时提供 HTTP 网页和 WebSocket 服务。"""
     upgrade = request.headers.get("Upgrade", "")
     if upgrade.lower() == "websocket":
-        return None  # 放行给 WebSocket 握手
+        return None
 
     raw_path = request.path.split("?", 1)[0]
     if raw_path in ("", "/"):
@@ -188,7 +220,7 @@ def serve_static_http(connection, request):
     )
 
 
-async def main():
+async def run_server(host: str, port: int):
     loop = asyncio.get_running_loop()
     bridge = VirtualGamepadBridge(loop)
 
@@ -200,11 +232,16 @@ async def main():
         await websocket.send(json.dumps({
             "type": "hello",
             "dry_run": bridge.dry_run,
+            "protocol": "binary-v1",
             "server_time": time.time(),
         }))
 
         try:
             async for message in websocket:
+                if isinstance(message, (bytes, bytearray)):
+                    bridge.apply_binary_frame(message)
+                    continue
+
                 try:
                     data = json.loads(message)
                 except json.JSONDecodeError:
@@ -212,7 +249,7 @@ async def main():
 
                 msg_type = data.get("type")
                 if msg_type == "state":
-                    bridge.apply_state(data)
+                    bridge.apply_json_state(data)
                 elif msg_type == "ping":
                     await websocket.send(json.dumps({
                         "type": "pong",
@@ -230,17 +267,17 @@ async def main():
 
     lan_ip = get_lan_ip()
     print("=" * 56)
-    print("  Phone Gamepad 虚拟手柄服务端已启动")
+    print("  Phone Gamepad 虚拟手柄服务端已启动 (Binary v1)")
     print("=" * 56)
-    print(f"  USB 有线连接地址（推荐）: http://localhost:{PORT}")
-    print(f"  Wi-Fi 局域网备用地址    : http://{lan_ip}:{PORT}")
+    print(f"  USB 有线连接地址（推荐）: http://localhost:{port}")
+    print(f"  Wi-Fi 局域网备用地址    : http://{lan_ip}:{port}")
     print("  按 Ctrl+C 退出服务")
     print("=" * 56)
 
     async with websockets.serve(
         ws_handler,
-        HOST,
-        PORT,
+        host,
+        port,
         process_request=serve_static_http,
         ping_interval=15,
         ping_timeout=10,
@@ -249,8 +286,17 @@ async def main():
         await asyncio.Future()
 
 
-if __name__ == "__main__":
+def main():
+    parser = argparse.ArgumentParser(description="Phone Gamepad PC Virtual Xbox 360 Server")
+    parser.add_argument("--host", default=DEFAULT_HOST, help="监听地址 (默认 0.0.0.0)")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="监听端口 (默认 8765)")
+    args = parser.parse_args()
+
     try:
-        asyncio.run(main())
+        asyncio.run(run_server(args.host, args.port))
     except KeyboardInterrupt:
         print("\n[退出] 虚拟手柄服务已关闭。")
+
+
+if __name__ == "__main__":
+    main()
