@@ -6,6 +6,8 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#0d1117" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <title>Phone Gamepad - 手机虚拟手柄</title>
   <link rel="stylesheet" href="/style.css" />
 </head>
@@ -35,8 +37,12 @@
       <button id="btn-edit-layout" class="pill">布局</button>
       <button id="btn-settings" class="pill">⚙ 设置</button>
       <button id="btn-fs" class="pill">全屏</button>
+      <button id="btn-hide-bar" class="pill" title="收起顶栏">▲</button>
     </div>
   </header>
+
+  <!-- 顶栏收起后的悬浮展开小按钮 -->
+  <button id="btn-show-bar" class="floating-expand hidden" title="展开顶栏">▼ 菜单</button>
 
   <!-- 布局编辑模式顶部工具条 -->
   <div id="edit-bar" class="edit-bar hidden">

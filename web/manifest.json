@@ -1,0 +1,18 @@
+{
+  "name": "Phone Gamepad",
+  "short_name": "Gamepad",
+  "description": "Low-latency virtual Xbox 360 gamepad for Windows PC",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#0d1117",
+  "theme_color": "#0d1117",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

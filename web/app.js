@@ -944,12 +944,16 @@
     saveConfig();
   });
 
-  // 全屏与屏幕常亮
+  // 全屏与屏幕常亮（兼容 Chrome / Edge / 国产 WebKit 浏览器）
   const btnFs = document.getElementById("btn-fs");
+  const getFsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const reqFs = (el) => (el.requestFullscreen || el.webkitRequestFullscreen || el.mozRequestFullScreen)?.call(el);
+  const exitFs = () => (document.exitFullscreen || document.webkitExitFullscreen || document.mozCancelFullScreen)?.call(document);
+
   btnFs.addEventListener("click", async () => {
     try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen();
+      if (!getFsEl()) {
+        await reqFs(document.documentElement);
         if (screen.orientation && screen.orientation.lock) {
           screen.orientation.lock("landscape").catch(() => {});
         }
@@ -958,10 +962,22 @@
         }
         btnFs.textContent = "退出";
       } else {
-        await document.exitFullscreen();
+        await exitFs();
         btnFs.textContent = "全屏";
       }
     } catch (_) {}
+  });
+
+  // 收起/展开顶栏，最大化触控空间
+  const btnHideBar = document.getElementById("btn-hide-bar");
+  const btnShowBar = document.getElementById("btn-show-bar");
+  btnHideBar.addEventListener("click", () => {
+    document.body.classList.add("bar-hidden");
+    btnShowBar.classList.remove("hidden");
+  });
+  btnShowBar.addEventListener("click", () => {
+    document.body.classList.remove("bar-hidden");
+    btnShowBar.classList.add("hidden");
   });
 
   // 切后台自动复位防卡键
