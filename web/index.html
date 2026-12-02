@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="theme-color" content="#0d1117" />
+  <title>Phone Gamepad - 手机虚拟手柄</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --panel: #161b22;
+      --border: rgba(255, 255, 255, 0.14);
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #58a6ff;
+      --btn-bg: rgba(255, 255, 255, 0.08);
+      --btn-active: rgba(88, 166, 255, 0.42);
+      --a-color: #2ea043;
+      --b-color: #da3633;
+      --x-color: #1f6feb;
+      --y-color: #d29922;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+      touch-action: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 0%, #172030 0%, var(--bg) 65%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+    }
+
+    /* 竖屏提示 */
+    #portrait-tip {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 999;
+      background: rgba(13, 17, 23, 0.96);
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 24px;
+      gap: 14px;
+    }
+    #portrait-tip .icon {
+      font-size: 48px;
+      animation: tilt 1.6s ease-in-out infinite;
+    }
+    @keyframes tilt {
+      0%, 100% { transform: rotate(0deg); }
+      50% { transform: rotate(-90deg); }
+    }
+    @media (orientation: portrait) {
+      #portrait-tip { display: flex; }
+    }
+
+    /* 顶栏 */
+    .topbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 44px;
+      padding: 0 max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(13, 17, 23, 0.72);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(8px);
+      z-index: 50;
+      font-size: 12px;
+    }
+
+    .status-group, .tool-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #f85149;
+      box-shadow: 0 0 8px #f85149;
+    }
+    .dot.ok {
+      background: #3fb950;
+      box-shadow: 0 0 8px #3fb950;
+    }
+
+    .pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .pill.active {
+      background: rgba(88, 166, 255, 0.25);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    /* 顶部肩键行 */
+    .shoulders {
+      position: fixed;
+      top: 50px;
+      left: max(18px, env(safe-area-inset-left));
+      right: max(18px, env(safe-area-inset-right));
+      display: flex;
+      justify-content: space-between;
+      pointer-events: none;
+      z-index: 20;
+    }
+    .shoulder-pair {
+      display: flex;
+      gap: 10px;
+      pointer-events: auto;
+    }
+    .btn-shoulder {
+      min-width: 72px;
+      height: 40px;
+      border-radius: 12px;
+      background: var(--btn-bg);
+      border: 1.5px solid var(--border);
+      color: var(--text);
+      font-weight: 700;
+      font-size: 13px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.04s, background 0.04s;
+    }
+    .btn-shoulder.pressed {
+      background: var(--btn-active);
+      border-color: var(--accent);
+      transform: scale(0.95);
+    }
+
+    /* 主操控区 */
+    .pad-shell {
+      position: fixed;
+      inset: 44px 0 0 0;
+      padding: 8px max(18px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
+      display: grid;
+      grid-template-columns: 1fr auto 1fr;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .left-zone {
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding-top: 34px;
+    }
+
+    /* 虚拟摇杆 */
+    .stick-base {
+      position: relative;
+      width: min(44vh, 200px);
+      height: min(44vh, 200px);
+      border-radius: 50%;
+      background: radial-gradient(circle, rgba(255,255,255,0.06) 0%, rgba(255,255,255,0.02) 70%);
+      border: 2px solid rgba(255, 255, 255, 0.16);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .stick-knob {
+      width: 44%;
+      height: 44%;
+      border-radius: 50%;
+      background: radial-gradient(circle at 35% 35%, #4b5563, #1f2937);
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+      transform: translate(0px, 0px);
+      pointer-events: none;
+    }
+    .stick-base.active {
+      border-color: var(--accent);
+    }
+    .stick-base.active .stick-knob {
+      border-color: var(--accent);
+      box-shadow: 0 0 18px rgba(88, 166, 255, 0.55);
+    }
+
+    /* 滑动式十字键 (D-Pad) */
+    .dpad-wrap {
+      position: relative;
+      width: min(46vh, 212px);
+      height: min(46vh, 212px);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      grid-template-rows: repeat(3, 1fr);
+      gap: 6px;
+    }
+    .dpad-btn {
+      border-radius: 14px;
+      background: var(--btn-bg);
+      border: 1.5px solid var(--border);
+      color: var(--text);
+      font-size: 22px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .dpad-btn.pressed {
+      background: var(--btn-active);
+      border-color: var(--accent);
+      transform: scale(0.95);
+    }
+    .dpad-center {
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    /* 中间功能键 */
+    .center-zone {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      height: 100%;
+      padding-bottom: 14px;
+      gap: 10px;
+    }
+    .menu-row {
+      display: flex;
+      gap: 12px;
+    }
+    .btn-mini {
+      width: 54px;
+      height: 30px;
+      border-radius: 999px;
+      background: var(--btn-bg);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .btn-mini.pressed {
+      background: var(--btn-active);
+      color: #fff;
+      border-color: var(--accent);
+    }
+
+    /* 右侧区域 */
+    .right-zone {
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding-top: 34px;
+    }
+
+    /* ABXY 菱形 */
+    .abxy-grid {
+      position: relative;
+      width: min(44vh, 210px);
+      height: min(44vh, 210px);
+    }
+    .btn-face {
+      position: absolute;
+      width: 34%;
+      height: 34%;
+      border-radius: 50%;
+      background: var(--btn-bg);
+      border: 2px solid var(--border);
+      color: #fff;
+      font-size: 20px;
+      font-weight: 800;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    }
+    .btn-y { top: 0; left: 33%; border-color: rgba(210, 153, 34, 0.75); }
+    .btn-x { top: 33%; left: 0; border-color: rgba(31, 111, 235, 0.75); }
+    .btn-b { top: 33%; right: 0; border-color: rgba(218, 54, 51, 0.75); }
+    .btn-a { bottom: 0; left: 33%; border-color: rgba(46, 160, 67, 0.8); }
+
+    .btn-y.pressed { background: var(--y-color); transform: scale(0.93); }
+    .btn-x.pressed { background: var(--x-color); transform: scale(0.93); }
+    .btn-b.pressed { background: var(--b-color); transform: scale(0.93); }
+    .btn-a.pressed { background: var(--a-color); transform: scale(0.93); }
+
+    /* 标准模式下的右摇杆和 L3/R3 */
+    .right-stick-wrap {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .right-stick-wrap .stick-base {
+      width: min(30vh, 136px);
+      height: min(30vh, 136px);
+    }
+
+    /* 2D 精简模式：隐藏右摇杆与 L3/R3，放大主按键 */
+    body.mode-compact .right-stick-wrap,
+    body.mode-compact .stick-click-row {
+      display: none;
+    }
+    body.mode-compact .abxy-grid {
+      width: min(48vh, 226px);
+      height: min(48vh, 226px);
+    }
+
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body class="mode-full">
+  <div id="portrait-tip">
+    <div class="icon">📱</div>
+    <div style="font-size:18px;font-weight:700;">请将手机横屏握持</div>
+    <div style="color:var(--muted);font-size:13px;">横屏后即可开始操控 PC 手柄游戏（支持多点触控）</div>
+  </div>
+
+  <!-- 顶部状态与设置栏 -->
+  <div class="topbar">
+    <div class="status-group">
+      <span id="conn-dot" class="dot"></span>
+      <span id="conn-text">连接中...</span>
+      <span id="ping-text" style="color:var(--muted);">-- ms</span>
+    </div>
+    <div class="tool-group">
+      <button id="btn-mode" class="pill active">标准模式 (Xbox)</button>
+      <button id="btn-left-type" class="pill">左控: 摇杆</button>
+      <button id="btn-haptic" class="pill active">震动: 开</button>
+      <button id="btn-fs" class="pill">全屏</button>
+    </div>
+  </div>
+
+  <!-- 顶部肩键 -->
+  <div class="shoulders">
+    <div class="shoulder-pair">
+      <div class="btn-shoulder" data-trigger="lt">LT</div>
+      <div class="btn-shoulder" data-btn="LB">LB</div>
+    </div>
+    <div class="shoulder-pair">
+      <div class="btn-shoulder" data-btn="RB">RB</div>
+      <div class="btn-shoulder" data-trigger="rt">RT</div>
+    </div>
+  </div>
+
+  <!-- 主操控区 -->
+  <div class="pad-shell">
+    <!-- 左侧：左摇杆 / 十字键 -->
+    <div class="left-zone">
+      <div id="left-stick" class="stick-base" data-stick="left">
+        <div class="stick-knob"></div>
+      </div>
+
+      <div id="dpad-area" class="dpad-wrap hidden">
+        <div></div>
+        <div class="dpad-btn" data-dpad="UP">▲</div>
+        <div></div>
+        <div class="dpad-btn" data-dpad="LEFT">◀</div>
+        <div class="dpad-center"></div>
+        <div class="dpad-btn" data-dpad="RIGHT">▶</div>
+        <div></div>
+        <div class="dpad-btn" data-dpad="DOWN">▼</div>
+        <div></div>
+      </div>
+    </div>
+
+    <!-- 中间：L3/R3 & View/Menu -->
+    <div class="center-zone">
+      <div class="menu-row stick-click-row">
+        <div class="btn-mini" data-btn="LS">L3</div>
+        <div class="btn-mini" data-btn="RS">R3</div>
+      </div>
+      <div class="menu-row">
+        <div class="btn-mini" data-btn="BACK">VIEW</div>
+        <div class="btn-mini" data-btn="START">MENU</div>
+      </div>
+    </div>
+
+    <!-- 右侧：右摇杆 + ABXY -->
+    <div class="right-zone">
+      <div class="right-stick-wrap">
+        <div id="right-stick" class="stick-base" data-stick="right">
+          <div class="stick-knob"></div>
+        </div>
+      </div>
+
+      <div class="abxy-grid">
+        <div class="btn-face btn-y" data-btn="Y">Y</div>
+        <div class="btn-face btn-x" data-btn="X">X</div>
+        <div class="btn-face btn-b" data-btn="B">B</div>
+        <div class="btn-face btn-a" data-btn="A">A</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const state = {
+      buttons: {
+        A: false, B: false, X: false, Y: false,
+        LB: false, RB: false, BACK: false, START: false,
+        LS: false, RS: false,
+        DPAD_UP: false, DPAD_DOWN: false, DPAD_LEFT: false, DPAD_RIGHT: false,
+      },
+      lx: 0, ly: 0,
+      rx: 0, ry: 0,
+      lt: 0, rt: 0,
+    };
+
+    let ws = null;
+    let connected = false;
+    let hapticEnabled = true;
+    let leftMode = "stick"; // "stick" | "dpad"
+    let padMode = "full";   // "full" | "compact"
+    let wakeLock = null;
+
+    const connDot = document.getElementById("conn-dot");
+    const connText = document.getElementById("conn-text");
+    const pingText = document.getElementById("ping-text");
+
+    function vibrate(ms) {
+      if (hapticEnabled && navigator.vibrate) {
+        navigator.vibrate(ms);
+      }
+    }
+
+    // ---------- WebSocket 通信 ----------
+    function connect() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const url = `${proto}://${location.host}/ws`;
+      ws = new WebSocket(url);
+
+      ws.onopen = () => {
+        connected = true;
+        connDot.classList.add("ok");
+        connText.textContent = location.hostname === "localhost" ? "USB 已连接" : "Wi-Fi 已连接";
+        sendState();
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "pong") {
+            const rtt = Math.max(1, Math.round(performance.now() - msg.t));
+            pingText.textContent = `${rtt} ms`;
+          } else if (msg.type === "rumble") {
+            const strength = Math.max(msg.large || 0, msg.small || 0);
+            if (strength > 20) {
+              vibrate(Math.min(120, Math.round(strength / 2.2)));
+            }
+          } else if (msg.type === "hello" && msg.dry_run) {
+            connText.textContent = "演示模式(缺驱动)";
+          }
+        } catch (_) {}
+      };
+
+      ws.onclose = () => {
+        connected = false;
+        connDot.classList.remove("ok");
+        connText.textContent = "重连中...";
+        pingText.textContent = "-- ms";
+        setTimeout(connect, 1000);
+      };
+
+      ws.onerror = () => {
+        try { ws.close(); } catch (_) {}
+      };
+    }
+
+    function sendState() {
+      if (!connected || !ws || ws.readyState !== WebSocket.OPEN) return;
+      ws.send(JSON.stringify({
+        type: "state",
+        buttons: state.buttons,
+        lx: state.lx,
+        ly: state.ly,
+        rx: state.rx,
+        ry: state.ry,
+        lt: state.lt,
+        rt: state.rt,
+      }));
+    }
+
+    setInterval(() => {
+      if (connected && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "ping", t: performance.now() }));
+      }
+    }, 1500);
+
+    // ---------- 普通按键 & 扳机（独立多指追踪） ----------
+    function bindButton(el) {
+      const btnName = el.dataset.btn;
+      const trigName = el.dataset.trigger;
+      const activeIds = new Set();
+
+      const setDown = (down) => {
+        el.classList.toggle("pressed", down);
+        if (btnName) {
+          if (state.buttons[btnName] !== down) {
+            state.buttons[btnName] = down;
+            if (down) vibrate(10);
+            sendState();
+          }
+        } else if (trigName) {
+          const val = down ? 1.0 : 0.0;
+          if (state[trigName] !== val) {
+            state[trigName] = val;
+            if (down) vibrate(12);
+            sendState();
+          }
+        }
+      };
+
+      el.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        el.setPointerCapture(e.pointerId);
+        activeIds.add(e.pointerId);
+        setDown(true);
+      });
+
+      const release = (e) => {
+        if (!activeIds.has(e.pointerId)) return;
+        activeIds.delete(e.pointerId);
+        if (activeIds.size === 0) setDown(false);
+      };
+
+      el.addEventListener("pointerup", release);
+      el.addEventListener("pointercancel", release);
+    }
+
+    document.querySelectorAll("[data-btn], [data-trigger]").forEach(bindButton);
+
+    // ---------- 滑动式十字键（同时映射 D-Pad 与左摇杆，兼容各类 2D/复古游戏） ----------
+    const dpadArea = document.getElementById("dpad-area");
+    const dpadBtns = {
+      UP: dpadArea.querySelector('[data-dpad="UP"]'),
+      DOWN: dpadArea.querySelector('[data-dpad="DOWN"]'),
+      LEFT: dpadArea.querySelector('[data-dpad="LEFT"]'),
+      RIGHT: dpadArea.querySelector('[data-dpad="RIGHT"]'),
+    };
+    let dpadPointerId = null;
+
+    function updateDpadFromPoint(clientX, clientY) {
+      const rect = dpadArea.getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const dx = (clientX - cx) / (rect.width / 2);
+      const dy = (clientY - cy) / (rect.height / 2);
+      const dead = 0.22;
+
+      const next = {
+        UP: dy < -dead,
+        DOWN: dy > dead,
+        LEFT: dx < -dead,
+        RIGHT: dx > dead,
+      };
+
+      let changed = false;
+      for (const dir of ["UP", "DOWN", "LEFT", "RIGHT"]) {
+        const key = `DPAD_${dir}`;
+        if (state.buttons[key] !== next[dir]) {
+          state.buttons[key] = next[dir];
+          dpadBtns[dir].classList.toggle("pressed", next[dir]);
+          changed = true;
+        }
+      }
+
+      const lx = (next.RIGHT ? 1 : 0) - (next.LEFT ? 1 : 0);
+      const ly = (next.UP ? 1 : 0) - (next.DOWN ? 1 : 0);
+      if (state.lx !== lx || state.ly !== ly) {
+        state.lx = lx;
+        state.ly = ly;
+        changed = true;
+      }
+
+      if (changed) sendState();
+    }
+
+    function clearDpad() {
+      let changed = false;
+      for (const dir of ["UP", "DOWN", "LEFT", "RIGHT"]) {
+        const key = `DPAD_${dir}`;
+        if (state.buttons[key]) {
+          state.buttons[key] = false;
+          dpadBtns[dir].classList.remove("pressed");
+          changed = true;
+        }
+      }
+      if (state.lx !== 0 || state.ly !== 0) {
+        state.lx = 0;
+        state.ly = 0;
+        changed = true;
+      }
+      if (changed) sendState();
+    }
+
+    dpadArea.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      dpadArea.setPointerCapture(e.pointerId);
+      dpadPointerId = e.pointerId;
+      vibrate(8);
+      updateDpadFromPoint(e.clientX, e.clientY);
+    });
+    dpadArea.addEventListener("pointermove", (e) => {
+      if (e.pointerId !== dpadPointerId) return;
+      updateDpadFromPoint(e.clientX, e.clientY);
+    });
+    const endDpad = (e) => {
+      if (e.pointerId !== dpadPointerId) return;
+      dpadPointerId = null;
+      clearDpad();
+    };
+    dpadArea.addEventListener("pointerup", endDpad);
+    dpadArea.addEventListener("pointercancel", endDpad);
+
+    // ---------- 虚拟模拟摇杆 ----------
+    function bindStick(baseEl, axisX, axisY) {
+      const knob = baseEl.querySelector(".stick-knob");
+      let activeId = null;
+
+      const updateStick = (clientX, clientY) => {
+        const rect = baseEl.getBoundingClientRect();
+        const maxR = rect.width * 0.36;
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        let dx = clientX - cx;
+        let dy = clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxR) {
+          dx = (dx / dist) * maxR;
+          dy = (dy / dist) * maxR;
+        }
+        knob.style.transform = `translate(${dx}px, ${dy}px)`;
+
+        let nx = Number((dx / maxR).toFixed(3));
+        let ny = Number((-dy / maxR).toFixed(3));
+        if (Math.abs(nx) < 0.08) nx = 0;
+        if (Math.abs(ny) < 0.08) ny = 0;
+
+        if (state[axisX] !== nx || state[axisY] !== ny) {
+          state[axisX] = nx;
+          state[axisY] = ny;
+          sendState();
+        }
+      };
+
+      const resetStick = () => {
+        knob.style.transform = "translate(0px, 0px)";
+        baseEl.classList.remove("active");
+        if (state[axisX] !== 0 || state[axisY] !== 0) {
+          state[axisX] = 0;
+          state[axisY] = 0;
+          sendState();
+        }
+      };
+
+      baseEl.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        baseEl.setPointerCapture(e.pointerId);
+        activeId = e.pointerId;
+        baseEl.classList.add("active");
+        updateStick(e.clientX, e.clientY);
+      });
+      baseEl.addEventListener("pointermove", (e) => {
+        if (e.pointerId !== activeId) return;
+        updateStick(e.clientX, e.clientY);
+      });
+      const onEnd = (e) => {
+        if (e.pointerId !== activeId) return;
+        activeId = null;
+        resetStick();
+      };
+      baseEl.addEventListener("pointerup", onEnd);
+      baseEl.addEventListener("pointercancel", onEnd);
+    }
+
+    bindStick(document.getElementById("left-stick"), "lx", "ly");
+    bindStick(document.getElementById("right-stick"), "rx", "ry");
+
+    // ---------- 顶部工具按钮 ----------
+    const btnMode = document.getElementById("btn-mode");
+    btnMode.addEventListener("click", () => {
+      padMode = padMode === "full" ? "compact" : "full";
+      document.body.classList.toggle("mode-full", padMode === "full");
+      document.body.classList.toggle("mode-compact", padMode === "compact");
+      btnMode.textContent = padMode === "full" ? "标准模式 (Xbox)" : "精简模式 (2D)";
+    });
+
+    const btnLeftType = document.getElementById("btn-left-type");
+    const leftStickEl = document.getElementById("left-stick");
+    btnLeftType.addEventListener("click", () => {
+      leftMode = leftMode === "stick" ? "dpad" : "stick";
+      clearDpad();
+      dpadArea.classList.toggle("hidden", leftMode !== "dpad");
+      leftStickEl.classList.toggle("hidden", leftMode !== "stick");
+      btnLeftType.textContent = leftMode === "stick" ? "左控: 摇杆" : "左控: 十字键";
+    });
+
+    const btnHaptic = document.getElementById("btn-haptic");
+    btnHaptic.addEventListener("click", () => {
+      hapticEnabled = !hapticEnabled;
+      btnHaptic.classList.toggle("active", hapticEnabled);
+      btnHaptic.textContent = hapticEnabled ? "震动: 开" : "震动: 关";
+    });
+
+    const btnFs = document.getElementById("btn-fs");
+    btnFs.addEventListener("click", async () => {
+      try {
+        if (!document.fullscreenElement) {
+          await document.documentElement.requestFullscreen();
+          if (screen.orientation && screen.orientation.lock) {
+            screen.orientation.lock("landscape").catch(() => {});
+          }
+          if ("wakeLock" in navigator) {
+            wakeLock = await navigator.wakeLock.request("screen").catch(() => null);
+          }
+          btnFs.textContent = "退出全屏";
+        } else {
+          await document.exitFullscreen();
+          btnFs.textContent = "全屏";
+        }
+      } catch (_) {}
+    });
+
+    window.addEventListener("visibilitychange", () => {
+      if (document.hidden && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "reset" }));
+      }
+    });
+
+    connect();
+  </script>
+</body>
+</html>
