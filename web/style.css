@@ -17,6 +17,7 @@
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
   user-select: none;
   -webkit-user-select: none;
   touch-action: none;
@@ -536,6 +537,11 @@ body.analog-triggers .trigger-widget.pressed {
   border-radius: 8px;
   padding: 5px 8px;
   font-size: 12px;
+}
+.input-text, .input-num {
+  user-select: text;
+  -webkit-user-select: text;
+  touch-action: manipulation;
 }
 .input-text { width: 100%; }
 .input-num { width: 58px; }

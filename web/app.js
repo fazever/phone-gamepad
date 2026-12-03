@@ -1065,6 +1065,27 @@
     btnShowBar.classList.add("hidden");
   });
 
+  // 禁用移动端浏览器长按弹出系统菜单、文本选中与拖拽中断（保留输入框正常交互）
+  const isEditableTarget = (target) =>
+    Boolean(target && typeof target.closest === "function" && target.closest("input, textarea, select"));
+
+  for (const evtName of ["contextmenu", "selectstart", "dragstart"]) {
+    window.addEventListener(
+      evtName,
+      (e) => {
+        if (!isEditableTarget(e.target)) e.preventDefault();
+      },
+      { capture: true },
+    );
+  }
+  padCanvas.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.target === padCanvas) e.preventDefault();
+    },
+    { passive: false },
+  );
+
   // 切后台自动复位防卡键
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) releaseAllInput();
