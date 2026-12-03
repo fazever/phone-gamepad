@@ -62,6 +62,12 @@
     },
   };
 
+  const DEFAULT_ANALOG_TRIGGERS = {
+    standard: false,
+    compact: false,
+    racing: true,
+  };
+
   function deepClone(obj) {
     return JSON.parse(JSON.stringify(obj));
   }
@@ -71,7 +77,7 @@
       preset: "standard",
       leftMode: "stick", // "stick" | "dpad"
       floatingStick: false,
-      analogTriggers: false,
+      analogTriggersByPreset: { ...DEFAULT_ANALOG_TRIGGERS },
       haptic: true,
       gyro: { mode: "off", sensitivity: 1.5, invX: false, invY: false },
       layouts: deepClone(DEFAULT_PRESETS),
@@ -81,9 +87,14 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return defaults;
       const saved = JSON.parse(raw);
+      delete saved.analogTriggers;
       return {
         ...defaults,
         ...saved,
+        analogTriggersByPreset: {
+          ...DEFAULT_ANALOG_TRIGGERS,
+          ...(saved.analogTriggersByPreset || {}),
+        },
         gyro: { ...defaults.gyro, ...(saved.gyro || {}) },
         layouts: {
           standard: { ...DEFAULT_PRESETS.standard, ...(saved.layouts?.standard || {}) },
@@ -98,6 +109,9 @@
   }
 
   const config = loadConfig();
+  function isAnalogTriggers() {
+    return Boolean(config.analogTriggersByPreset[config.preset]);
+  }
   function saveConfig() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
@@ -364,7 +378,7 @@
       el.setPointerCapture(e.pointerId);
       activeId = e.pointerId;
       vibrate(12);
-      if (config.analogTriggers) {
+      if (isAnalogTriggers()) {
         setVal(computeAnalog(e.clientY));
       } else {
         setVal(1.0);
@@ -373,7 +387,7 @@
     });
 
     el.addEventListener("pointermove", (e) => {
-      if (e.pointerId !== activeId || !config.analogTriggers) return;
+      if (e.pointerId !== activeId || !isAnalogTriggers()) return;
       setVal(computeAnalog(e.clientY));
     });
 
@@ -621,7 +635,10 @@
     dpadArea.classList.toggle("hidden", config.leftMode !== "dpad");
     leftFloatZone.classList.toggle("hidden", !config.floatingStick || config.leftMode !== "stick" || editingLayout);
     document.getElementById("btn-left-type").textContent = config.leftMode === "stick" ? "左: 摇杆" : "左: 十字键";
-    document.body.classList.toggle("analog-triggers", config.analogTriggers);
+    const analog = isAnalogTriggers();
+    document.body.classList.toggle("analog-triggers", analog);
+    const optAnalogEl = document.getElementById("opt-analog-trigger");
+    if (optAnalogEl) optAnalogEl.checked = analog;
   }
 
   function selectWidgetForEdit(el) {
@@ -702,6 +719,7 @@
   document.getElementById("btn-edit-done").addEventListener("click", () => setEditMode(false));
   document.getElementById("btn-edit-reset").addEventListener("click", () => {
     config.layouts[config.preset] = deepClone(DEFAULT_PRESETS[config.preset]);
+    config.analogTriggersByPreset[config.preset] = DEFAULT_ANALOG_TRIGGERS[config.preset];
     // 保留已有宏按钮的默认坐标
     config.macros.forEach((m, i) => {
       config.layouts[config.preset][m.id] = { x: 42 + (i % 3) * 10, y: 24 + Math.floor(i / 3) * 14, scale: 1, opacity: 1 };
@@ -938,10 +956,6 @@
   presetSelect.addEventListener("change", () => {
     releaseAllInput();
     config.preset = presetSelect.value;
-    if (config.preset === "racing" && !config.analogTriggers) {
-      config.analogTriggers = true;
-      document.getElementById("opt-analog-trigger").checked = true;
-    }
     saveConfig();
     applyAllLayouts();
     renderMacros();
@@ -974,7 +988,7 @@
   const gyroSensVal = document.getElementById("gyro-sens-val");
 
   optFloating.checked = config.floatingStick;
-  optAnalog.checked = config.analogTriggers;
+  optAnalog.checked = isAnalogTriggers();
   optHaptic.checked = config.haptic;
   optGyroMode.value = config.gyro.mode;
   optGyroSens.value = String(config.gyro.sensitivity);
@@ -988,7 +1002,7 @@
     applyAllLayouts();
   });
   optAnalog.addEventListener("change", () => {
-    config.analogTriggers = optAnalog.checked;
+    config.analogTriggersByPreset[config.preset] = optAnalog.checked;
     saveConfig();
     applyAllLayouts();
   });
