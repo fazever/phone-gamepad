@@ -1,5 +1,6 @@
 import argparse
 import asyncio
+import ipaddress
 import json
 import math
 import mimetypes
@@ -55,13 +56,55 @@ BUTTON_MAP = {
 BINARY_FRAME_STRUCT = struct.Struct("<HhhhhBBH")
 
 
-def get_lan_ip() -> str:
+BENCHMARK_NET = ipaddress.ip_network("198.18.0.0/15")
+IPHONE_HOTSPOT_NET = ipaddress.ip_network("172.20.10.0/28")
+
+
+def _ip_priority(ip_str: str) -> tuple[int, str]:
+    addr = ipaddress.ip_address(ip_str)
+    if addr in BENCHMARK_NET:
+        return (9, ip_str)
+    if ip_str.startswith("192.168."):
+        return (0, ip_str)
+    if addr in IPHONE_HOTSPOT_NET or ip_str.startswith("10."):
+        return (1, ip_str)
+    if addr.is_private:
+        return (2, ip_str)
+    return (3, ip_str)
+
+
+def get_lan_ips() -> list[str]:
+    candidates: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            candidates.add(info[4][0])
+    except OSError:
+        pass
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("8.8.8.8", 80))
-            return s.getsockname()[0]
-    except Exception:
-        return "127.0.0.1"
+            candidates.add(s.getsockname()[0])
+    except OSError:
+        pass
+
+    valid = []
+    for ip_str in candidates:
+        try:
+            addr = ipaddress.ip_address(ip_str)
+        except ValueError:
+            continue
+        if addr.is_loopback or addr.is_link_local or addr.is_multicast or addr.is_unspecified:
+            continue
+        valid.append(ip_str)
+
+    if not valid:
+        return ["127.0.0.1"]
+    valid.sort(key=_ip_priority)
+    return valid
+
+
+def get_lan_ip() -> str:
+    return get_lan_ips()[0]
 
 
 class VirtualGamepadBridge:
@@ -253,9 +296,10 @@ async def run_server(host: str, port: int):
     loop = asyncio.get_running_loop()
     bridge = VirtualGamepadBridge(loop)
     local_origins = {f"http://{name}:{port}" for name in ("localhost", "127.0.0.1")}
-    lan_host = get_lan_ip() if host == "0.0.0.0" else host
+    lan_hosts = get_lan_ips() if host == "0.0.0.0" else [host]
+    lan_host = lan_hosts[0]
     pairing_code = secrets.token_hex(4) if host not in ("localhost", "127.0.0.1") else None
-    origins = local_origins | ({f"http://{lan_host}:{port}"} if pairing_code else set())
+    origins = local_origins | ({f"http://{h}:{port}" for h in lan_hosts} if pairing_code else set())
 
     async def ws_handler(websocket):
         peer = websocket.remote_address
@@ -263,7 +307,7 @@ async def run_server(host: str, port: int):
             await websocket.close(4009, "Controller in use")
             return
 
-        local = peer[0] == "127.0.0.1" and websocket.request.headers["Origin"] in local_origins
+        local = peer[0] == "127.0.0.1" and websocket.request.headers.get("Origin") in local_origins
         try:
             if not local:
                 if pairing_code is None:
