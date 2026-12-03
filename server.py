@@ -1,7 +1,9 @@
 import argparse
 import asyncio
 import json
+import math
 import mimetypes
+import secrets
 import socket
 import struct
 import time
@@ -22,8 +24,9 @@ else:
 
 
 WEB_DIR = Path(__file__).parent / "web"
-DEFAULT_HOST = "0.0.0.0"
+DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
+INPUT_TIMEOUT = 2.0
 
 # 标准 Xbox 360 按键位掩码（与前端二进制协议一一对应）
 BUTTON_MAP = {
@@ -64,7 +67,7 @@ def get_lan_ip() -> str:
 class VirtualGamepadBridge:
     def __init__(self, loop: asyncio.AbstractEventLoop):
         self.loop = loop
-        self.clients: set = set()
+        self.controller = None
         self.gamepad = None
         self.current_mask: int = 0
         self.dry_run = False
@@ -86,18 +89,16 @@ class VirtualGamepadBridge:
 
     def _on_rumble(self, client, target, large_motor, small_motor, led_number, user_data):
         """当游戏触发手柄震动时，将震动指令推送到手机端。"""
-        if not self.clients:
-            return
         payload = json.dumps({
             "type": "rumble",
             "large": int(large_motor),
             "small": int(small_motor),
         })
-        self.loop.call_soon_threadsafe(self._broadcast_soon, payload)
+        self.loop.call_soon_threadsafe(self._send_rumble, payload)
 
-    def _broadcast_soon(self, payload: str):
-        for ws in list(self.clients):
-            asyncio.create_task(self._safe_send(ws, payload))
+    def _send_rumble(self, payload: str):
+        if self.controller is not None:
+            asyncio.create_task(self._safe_send(self.controller, payload))
 
     async def _safe_send(self, ws, payload: str):
         try:
@@ -181,10 +182,10 @@ class VirtualGamepadBridge:
 
 
 def serve_static_http(connection, request):
-    """在同一个端口上同时提供 HTTP 网页和 WebSocket 服务。"""
-    upgrade = request.headers.get("Upgrade", "")
-    if upgrade.lower() == "websocket":
-        return None
+    if request.headers.get("Upgrade", "").lower() == "websocket":
+        if request.path == "/ws":
+            return None
+        return connection.respond(HTTPStatus.NOT_FOUND, "Not Found")
 
     raw_path = request.path.split("?", 1)[0]
     if raw_path in ("", "/"):
@@ -192,8 +193,13 @@ def serve_static_http(connection, request):
     else:
         rel_path = raw_path.lstrip("/")
 
-    target = (WEB_DIR / rel_path).resolve()
-    if not str(target).startswith(str(WEB_DIR.resolve())) or not target.is_file():
+    root = WEB_DIR.resolve()
+    try:
+        target = (root / rel_path).resolve()
+        inside = target.is_relative_to(root) and target.is_file()
+    except (OSError, RuntimeError, ValueError):
+        inside = False
+    if not inside:
         return Response(
             HTTPStatus.NOT_FOUND,
             "Not Found",
@@ -220,75 +226,140 @@ def serve_static_http(connection, request):
     )
 
 
+def read_object(message):
+    if not isinstance(message, str):
+        return {}
+    try:
+        data = json.loads(message)
+    except (ValueError, RecursionError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def valid_json_state(data):
+    for axis in ("lx", "ly", "rx", "ry", "lt", "rt"):
+        if axis in data:
+            value = data[axis]
+            try:
+                if type(value) not in (int, float) or not math.isfinite(value):
+                    return False
+            except OverflowError:
+                return False
+    buttons = data.get("buttons", {})
+    return isinstance(buttons, dict) and all(type(value) is bool for value in buttons.values())
+
+
 async def run_server(host: str, port: int):
     loop = asyncio.get_running_loop()
     bridge = VirtualGamepadBridge(loop)
+    local_origins = {f"http://{name}:{port}" for name in ("localhost", "127.0.0.1")}
+    lan_host = get_lan_ip() if host == "0.0.0.0" else host
+    pairing_code = secrets.token_hex(4) if host not in ("localhost", "127.0.0.1") else None
+    origins = local_origins | ({f"http://{lan_host}:{port}"} if pairing_code else set())
 
     async def ws_handler(websocket):
         peer = websocket.remote_address
-        bridge.clients.add(websocket)
-        print(f"[连接] 手机已连接: {peer} (当前在线: {len(bridge.clients)})")
+        if bridge.controller is not None:
+            await websocket.close(4009, "Controller in use")
+            return
 
-        await websocket.send(json.dumps({
-            "type": "hello",
-            "dry_run": bridge.dry_run,
-            "protocol": "binary-v1",
-            "server_time": time.time(),
-        }))
-
+        local = peer[0] == "127.0.0.1" and websocket.request.headers["Origin"] in local_origins
         try:
-            async for message in websocket:
-                if isinstance(message, (bytes, bytearray)):
-                    bridge.apply_binary_frame(message)
-                    continue
-
+            if not local:
+                if pairing_code is None:
+                    await websocket.close(4003, "Pairing required")
+                    return
+                await websocket.send(json.dumps({"type": "pair"}))
                 try:
-                    data = json.loads(message)
-                except json.JSONDecodeError:
+                    message = await asyncio.wait_for(websocket.recv(), timeout=30)
+                except asyncio.TimeoutError:
+                    await websocket.close(4003, "Pairing timed out")
+                    return
+                data = read_object(message)
+                code = data.get("code")
+                if (data.get("type") != "pair" or not isinstance(code, str)
+                        or not code.isascii() or not secrets.compare_digest(code.lower(), pairing_code)):
+                    await websocket.close(4003, "Pairing failed")
+                    return
+
+            if bridge.controller is not None:
+                await websocket.close(4009, "Controller in use")
+                return
+            bridge.controller = websocket
+            bridge.reset()
+            print(f"[连接] 手机已连接: {peer}")
+
+            await websocket.send(json.dumps({
+                "type": "hello",
+                "dry_run": bridge.dry_run,
+                "protocol": "binary-v1",
+                "server_time": time.time(),
+            }))
+
+            deadline = loop.time() + INPUT_TIMEOUT
+            needs_reset = False
+            while True:
+                try:
+                    if needs_reset:
+                        message = await asyncio.wait_for(websocket.recv(), timeout=max(0, deadline - loop.time()))
+                    else:
+                        message = await websocket.recv()
+                except asyncio.TimeoutError:
+                    bridge.reset()
+                    needs_reset = False
                     continue
 
+                if isinstance(message, bytes):
+                    if len(message) == BINARY_FRAME_STRUCT.size:
+                        bridge.apply_binary_frame(message)
+                        deadline = loop.time() + INPUT_TIMEOUT
+                        needs_reset = True
+                    continue
+
+                data = read_object(message)
                 msg_type = data.get("type")
-                if msg_type == "state":
+                if msg_type == "state" and valid_json_state(data):
                     bridge.apply_json_state(data)
+                    deadline = loop.time() + INPUT_TIMEOUT
+                    needs_reset = True
                 elif msg_type == "ping":
-                    await websocket.send(json.dumps({
-                        "type": "pong",
-                        "t": data.get("t", 0),
-                    }))
+                    await websocket.send(json.dumps({"type": "pong", "t": data.get("t", 0)}))
                 elif msg_type == "reset":
                     bridge.reset()
+                    needs_reset = False
         except websockets.ConnectionClosed:
             pass
         finally:
-            bridge.clients.discard(websocket)
-            if not bridge.clients:
+            if bridge.controller is websocket:
+                bridge.controller = None
                 bridge.reset()
-            print(f"[断开] 手机已断开: {peer} (已自动复位所有按键)")
-
-    lan_ip = get_lan_ip()
-    print("=" * 56)
-    print("  Phone Gamepad 虚拟手柄服务端已启动 (Binary v1)")
-    print("=" * 56)
-    print(f"  USB 有线连接地址（推荐）: http://localhost:{port}")
-    print(f"  Wi-Fi 局域网备用地址    : http://{lan_ip}:{port}")
-    print("  按 Ctrl+C 退出服务")
-    print("=" * 56)
+                print(f"[断开] 手机已断开: {peer}（已将手柄归零）")
 
     async with websockets.serve(
         ws_handler,
         host,
         port,
         process_request=serve_static_http,
+        origins=origins,
         ping_interval=15,
         ping_timeout=10,
-        max_size=65536,
+        max_size=4096,
     ):
+        print("=" * 56)
+        print("  Phone Gamepad 虚拟手柄服务端 (Binary v1)")
+        if host in ("localhost", "127.0.0.1", "0.0.0.0"):
+            print(f"  USB: http://localhost:{port}")
+        if pairing_code:
+            print(f"  Wi-Fi: http://{lan_host}:{port}")
+            print(f"  Wi-Fi 配对码: {pairing_code}")
+        print("  按 Ctrl+C 退出服务")
+        print("=" * 56, flush=True)
         await asyncio.Future()
 
 
 def main():
     parser = argparse.ArgumentParser(description="Phone Gamepad PC Virtual Xbox 360 Server")
-    parser.add_argument("--host", default=DEFAULT_HOST, help="监听地址 (默认 0.0.0.0)")
+    parser.add_argument("--host", default=DEFAULT_HOST, help="监听地址（默认 127.0.0.1，仅 USB 或本机）")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="监听端口 (默认 8765)")
     args = parser.parse_args()
 

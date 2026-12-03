@@ -1,4 +1,6 @@
-﻿$ErrorActionPreference = "Continue"
+﻿param([switch]$Wifi)
+
+$ErrorActionPreference = "Continue"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Python = Join-Path $Root ".venv\Scripts\python.exe"
 $Server = Join-Path $Root "server.py"
@@ -15,29 +17,54 @@ function Find-Adb {
 }
 
 $Adb = Find-Adb
-
-Write-Host ""
-Write-Host "========================================================" -ForegroundColor Cyan
-Write-Host "  Phone Gamepad - Android USB 虚拟手柄启动器" -ForegroundColor Cyan
-Write-Host "========================================================" -ForegroundColor Cyan
-
-if ($Adb) {
-    Write-Host "[ADB] 已找到: $Adb" -ForegroundColor Green
-    $devices = & $Adb devices 2>$null | Select-String "\tdevice$"
-    if ($devices) {
-        Write-Host "[USB] 已检测到 Android 手机，正在配置 USB 端口转发..." -ForegroundColor Green
-        & $Adb reverse "tcp:$Port" "tcp:$Port" | Out-Null
-        Write-Host "[USB] 端口转发成功！手机浏览器可直接访问 http://localhost:$Port" -ForegroundColor Green
-        & $Adb shell am start -a android.intent.action.VIEW -d "http://localhost:$Port" 2>$null | Out-Null
-        Write-Host "[USB] 已尝试在手机上自动打开手柄页面。" -ForegroundColor Yellow
-    } else {
-        Write-Host "[提示] 暂未检测到已授权 USB 调试的手机。" -ForegroundColor Yellow
-        Write-Host "       请用数据线连接手机 -> 打开「开发者选项」中的「USB 调试」-> 在手机上点「允许」。" -ForegroundColor Gray
-        Write-Host "       连好后重新运行本脚本，或直接用同一 Wi-Fi 打开下方局域网地址。" -ForegroundColor Gray
-    }
-} else {
-    Write-Host "[提示] 未找到 adb，将仅启动手柄服务（可通过 Wi-Fi 连接）。" -ForegroundColor Yellow
+$BindAddress = if ($Wifi) { "0.0.0.0" } else { "127.0.0.1" }
+if (-not (Test-Path -LiteralPath $Python)) {
+    throw "Required Python environment not found: $Python"
 }
 
-Write-Host ""
-& $Python $Server
+$usbJob = $null
+try {
+    if ($Adb) {
+        $device = (& $Adb -d get-serialno 2>$null | Select-Object -First 1)
+        $foundDevice = ($LASTEXITCODE -eq 0) -and $device
+        if ($foundDevice) {
+            & $Adb -s $device reverse "tcp:$Port" "tcp:$Port" | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                $usbJob = Start-Job -ArgumentList $Adb, $device, $Port -ScriptBlock {
+                    param($AdbPath, $Device, $GamepadPort)
+                    for ($attempt = 0; $attempt -lt 30; $attempt++) {
+                        $client = [Net.Sockets.TcpClient]::new()
+                        try {
+                            $client.Connect("127.0.0.1", $GamepadPort)
+                        } catch [Net.Sockets.SocketException] {
+                            Start-Sleep -Milliseconds 200
+                            continue
+                        } finally {
+                            $client.Dispose()
+                        }
+
+                        & $AdbPath -s $Device shell am start -a android.intent.action.VIEW -d "http://localhost:$GamepadPort" | Out-Null
+                        if ($LASTEXITCODE -ne 0) { throw "Could not open the browser on $Device." }
+                        return
+                    }
+                    throw "Phone Gamepad server did not start."
+                }
+                Write-Host "[USB] After the server starts, open http://localhost:$Port on Android if the browser does not open automatically."
+            } else {
+                Write-Warning "adb reverse failed. Check USB debugging authorization on Android."
+            }
+        } else {
+            Write-Warning "Connect exactly one authorized Android USB device."
+        }
+    } elseif (-not $Wifi) {
+        Write-Warning "ADB was not found. USB forwarding requires Android Platform Tools. Use .\start.ps1 -Wifi to enable Wi-Fi."
+    }
+
+    & $Python $Server --host $BindAddress --port $Port
+} finally {
+    if ($usbJob) {
+        Stop-Job -Job $usbJob
+        Receive-Job -Job $usbJob
+        Remove-Job -Job $usbJob
+    }
+}
