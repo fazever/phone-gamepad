@@ -68,7 +68,8 @@ python -m venv .venv
    - 手机开启「开发者选项 → USB 调试」，用数据线连上电脑并点「允许」。
    - 双击 `启动手机手柄.bat`（或运行 `.\start.ps1`），脚本会自动建立 `adb reverse` 端口转发并在手机上打开 `http://localhost:8765`。
 2. **Wi-Fi 局域网连接（Android / iPhone 通用）**：
-   - 手机与电脑连在同一个 Wi-Fi 下，手机浏览器打开终端显示的 `http://<电脑局域网IP>:8765` 即可。
+   - 运行 `powershell -ExecutionPolicy Bypass -File .\start.ps1 -Wifi`，手机和电脑连接同一个可信 Wi-Fi，在手机浏览器打开终端显示的地址，输入配对码。
+   - 默认启动仅监听电脑本机，Android USB 可继续通过 `adb reverse` 连接。一个服务实例同一时间只接受一个手柄页面。
 
 ## 目录结构
 
