@@ -112,8 +112,8 @@
   const dpadStick = { lx: 0, ly: 0 };
   const gyroStick = { x: 0, y: 0 };
   const triggerSources = {
-    lt: { direct: 0, macro: 0 },
-    rt: { direct: 0, macro: 0 },
+    lt: { direct: 0, macroCount: 0 },
+    rt: { direct: 0, macroCount: 0 },
   };
 
   const frameBuf = new ArrayBuffer(14);
@@ -126,6 +126,25 @@
   let connected = false;
   let editingLayout = false;
   let wakeLock = null;
+  let pairingCode = "";
+  let resettingInput = false;
+  const inputReleases = new Set();
+
+  function acceptsInput() {
+    return connected && !editingLayout && !document.hidden;
+  }
+
+  function releaseAllInput() {
+    resettingInput = true;
+    try {
+      for (const release of inputReleases) release();
+      gyroStick.x = 0;
+      gyroStick.y = 0;
+    } finally {
+      resettingInput = false;
+    }
+    markDirty(true);
+  }
 
   const connDot = document.getElementById("conn-dot");
   const connText = document.getElementById("conn-text");
@@ -145,17 +164,16 @@
   function pressRef(key, delta) {
     if (key === "LT" || key === "RT") {
       const t = key.toLowerCase();
-      triggerSources[t].macro = delta > 0 ? 1 : 0;
-      markDirty(true);
+      triggerSources[t].macroCount = Math.max(0, triggerSources[t].macroCount + delta);
       return;
     }
     if (!(key in buttonRef)) return;
     buttonRef[key] = Math.max(0, buttonRef[key] + delta);
-    markDirty(true);
   }
 
   function markDirty(immediate = false) {
     dirty = true;
+    if (resettingInput) return;
     if (immediate) {
       flushFrame();
     } else if (!rafScheduled) {
@@ -194,8 +212,8 @@
     rx = clamp(rx, -1, 1);
     ry = clamp(ry, -1, 1);
 
-    const lt = clamp(Math.max(triggerSources.lt.direct, triggerSources.lt.macro), 0, 1);
-    const rt = clamp(Math.max(triggerSources.rt.direct, triggerSources.rt.macro), 0, 1);
+    const lt = clamp(Math.max(triggerSources.lt.direct, Number(triggerSources.lt.macroCount > 0)), 0, 1);
+    const rt = clamp(Math.max(triggerSources.rt.direct, Number(triggerSources.rt.macroCount > 0)), 0, 1);
 
     frameView.setUint16(0, mask, true);
     frameView.setInt16(2, Math.round(lx * 32767), true);
@@ -215,12 +233,7 @@
     ws = new WebSocket(`${proto}://${location.host}/ws`);
     ws.binaryType = "arraybuffer";
 
-    ws.onopen = () => {
-      connected = true;
-      connDot.classList.add("ok");
-      connText.textContent = location.hostname === "localhost" ? "USB 已连接" : "Wi-Fi 已连接";
-      markDirty(true);
-    };
+    let retry = true;
 
     ws.onmessage = (ev) => {
       if (typeof ev.data !== "string") return;
@@ -232,18 +245,39 @@
         } else if (msg.type === "rumble") {
           const strength = Math.max(msg.large || 0, msg.small || 0);
           if (strength > 20) vibrate(Math.min(120, Math.round(strength / 2.2)));
-        } else if (msg.type === "hello" && msg.dry_run) {
-          connText.textContent = "演示模式(缺驱动)";
+        } else if (msg.type === "pair") {
+          pairingCode ||= (window.prompt("请输入电脑上显示的手柄配对码") || "").trim();
+          if (!pairingCode) {
+            retry = false;
+            connText.textContent = "刷新页面重新配对";
+            ws.close();
+          } else {
+            ws.send(JSON.stringify({ type: "pair", code: pairingCode }));
+          }
+        } else if (msg.type === "hello") {
+          releaseAllInput();
+          connected = true;
+          connDot.classList.add("ok");
+          connText.textContent = msg.dry_run ? "演示模式(缺驱动)" :
+            (location.hostname === "localhost" || location.hostname === "127.0.0.1") ? "USB 已连接" : "Wi-Fi 已连接";
+          markDirty(true);
         }
       } catch (_) {}
     };
 
-    ws.onclose = () => {
+    ws.onclose = (event) => {
       connected = false;
+      releaseAllInput();
       connDot.classList.remove("ok");
-      connText.textContent = "重连中...";
       pingText.textContent = "-- ms";
-      setTimeout(connect, 1000);
+      if (!retry) return;
+      if (event.code === 4003) {
+        pairingCode = "";
+        connText.textContent = "配对失败，刷新重试";
+        return;
+      }
+      connText.textContent = event.code === 4009 ? "手柄已被其他页面占用" : "重连中...";
+      setTimeout(connect, event.code === 4009 ? 2000 : 1000);
     };
 
     ws.onerror = () => {
@@ -258,12 +292,17 @@
   }, 1500);
 
   // ---------- 普通按键绑定 ----------
+  // 重发完整输入状态，便于服务端在连接异常时及时归零。
+  setInterval(() => {
+    if (connected && !document.hidden && !ws.bufferedAmount) flushFrame();
+  }, 350);
+
   function bindButton(el) {
     const btnName = el.dataset.btn;
     const activeIds = new Set();
 
     el.addEventListener("pointerdown", (e) => {
-      if (editingLayout) return;
+      if (!acceptsInput()) return;
       e.preventDefault();
       el.setPointerCapture(e.pointerId);
       const wasEmpty = activeIds.size === 0;
@@ -272,20 +311,27 @@
         el.classList.add("pressed");
         vibrate(10);
         pressRef(btnName, +1);
+        markDirty(true);
       }
     });
 
+    const releaseAll = () => {
+      if (!activeIds.size) return;
+      activeIds.clear();
+      el.classList.remove("pressed");
+      pressRef(btnName, -1);
+      markDirty(true);
+    };
     const release = (e) => {
       if (!activeIds.has(e.pointerId)) return;
-      activeIds.delete(e.pointerId);
-      if (activeIds.size === 0) {
-        el.classList.remove("pressed");
-        pressRef(btnName, -1);
-      }
+      if (activeIds.size === 1) releaseAll();
+      else activeIds.delete(e.pointerId);
     };
 
     el.addEventListener("pointerup", release);
     el.addEventListener("pointercancel", release);
+    el.addEventListener("lostpointercapture", release);
+    inputReleases.add(releaseAll);
   }
 
   document.querySelectorAll("[data-btn]").forEach(bindButton);
@@ -313,7 +359,7 @@
     };
 
     el.addEventListener("pointerdown", (e) => {
-      if (editingLayout) return;
+      if (!acceptsInput() || activeId !== null) return;
       e.preventDefault();
       el.setPointerCapture(e.pointerId);
       activeId = e.pointerId;
@@ -331,14 +377,19 @@
       setVal(computeAnalog(e.clientY));
     });
 
-    const onEnd = (e) => {
-      if (e.pointerId !== activeId) return;
+    const release = () => {
+      if (activeId === null) return;
       activeId = null;
       setVal(0);
-      flushFrame();
+      markDirty(true);
+    };
+    const onEnd = (e) => {
+      if (e.pointerId === activeId) release();
     };
     el.addEventListener("pointerup", onEnd);
     el.addEventListener("pointercancel", onEnd);
+    el.addEventListener("lostpointercapture", onEnd);
+    inputReleases.add(release);
   }
 
   document.querySelectorAll("[data-trigger]").forEach(bindTrigger);
@@ -408,7 +459,7 @@
   }
 
   dpadArea.addEventListener("pointerdown", (e) => {
-    if (editingLayout) return;
+    if (!acceptsInput() || dpadPointerId !== null) return;
     e.preventDefault();
     dpadArea.setPointerCapture(e.pointerId);
     dpadPointerId = e.pointerId;
@@ -419,13 +470,17 @@
     if (e.pointerId !== dpadPointerId) return;
     updateDpadFromPoint(e.clientX, e.clientY);
   });
-  const endDpad = (e) => {
-    if (e.pointerId !== dpadPointerId) return;
+  const releaseDpad = () => {
     dpadPointerId = null;
     clearDpad();
   };
+  const endDpad = (e) => {
+    if (e.pointerId === dpadPointerId) releaseDpad();
+  };
   dpadArea.addEventListener("pointerup", endDpad);
   dpadArea.addEventListener("pointercancel", endDpad);
+  dpadArea.addEventListener("lostpointercapture", endDpad);
+  inputReleases.add(releaseDpad);
 
   // ---------- 虚拟摇杆（支持固定 & 浮动摇杆模式） ----------
   const leftStickEl = document.getElementById("left-stick");
@@ -462,7 +517,7 @@
     };
 
     const startStick = (e, floatStart) => {
-      if (editingLayout) return;
+      if (!acceptsInput() || activeId !== null) return;
       e.preventDefault();
       (floatStart ? floatZoneEl : baseEl).setPointerCapture(e.pointerId);
       activeId = e.pointerId;
@@ -491,8 +546,8 @@
       updateFromDelta(e.clientX - originX, e.clientY - originY);
     };
 
-    const endStick = (e) => {
-      if (e.pointerId !== activeId) return;
+    const releaseStick = () => {
+      if (activeId === null) return;
       activeId = null;
       knob.style.transform = "translate(0px, 0px)";
       baseEl.classList.remove("active");
@@ -507,10 +562,15 @@
       }
     };
 
+    const endStick = (e) => {
+      if (e.pointerId === activeId) releaseStick();
+    };
+    inputReleases.add(releaseStick);
     baseEl.addEventListener("pointerdown", (e) => startStick(e, false));
     baseEl.addEventListener("pointermove", moveStick);
     baseEl.addEventListener("pointerup", endStick);
     baseEl.addEventListener("pointercancel", endStick);
+    baseEl.addEventListener("lostpointercapture", endStick);
 
     if (floatZoneEl) {
       floatZoneEl.addEventListener("pointerdown", (e) => {
@@ -520,6 +580,7 @@
       floatZoneEl.addEventListener("pointermove", moveStick);
       floatZoneEl.addEventListener("pointerup", endStick);
       floatZoneEl.addEventListener("pointercancel", endStick);
+      floatZoneEl.addEventListener("lostpointercapture", endStick);
     }
   }
 
@@ -625,6 +686,7 @@
   });
 
   function setEditMode(on) {
+    if (on) releaseAllInput();
     editingLayout = on;
     document.body.classList.toggle("editing-layout", on);
     editBar.classList.toggle("hidden", !on);
@@ -652,12 +714,14 @@
   // ---------- 自定义宏按键 & 连发 (Turbo) ----------
   const macroLayer = document.getElementById("macro-layer");
   const macroListEl = document.getElementById("macro-list");
-  const activeTurboTimers = new Map();
+  const macroReleases = new Set();
 
   function renderMacros() {
-    // 清理旧定时器
-    for (const timer of activeTurboTimers.values()) clearInterval(timer);
-    activeTurboTimers.clear();
+    for (const release of macroReleases) {
+      release();
+      inputReleases.delete(release);
+    }
+    macroReleases.clear();
 
     macroLayer.innerHTML = "";
     macroListEl.innerHTML = "";
@@ -676,73 +740,75 @@
       btn.className = "hud-widget macro-btn";
       btn.dataset.widget = m.id;
       btn.dataset.label = `宏: ${m.name}`;
-      btn.innerHTML = `<span>${m.name}</span><small>${m.turbo ? `连发 ${m.hz}Hz` : m.keys.join("+")}</small>`;
+      const label = document.createElement("span");
+      label.textContent = m.name;
+      const keysLabel = document.createElement("small");
+      keysLabel.textContent = m.turbo ? `连发 ${m.hz}Hz` : m.keys.join("+");
+      btn.append(label, keysLabel);
       applyWidgetStyle(btn, layout[m.id]);
       makeDraggable(btn);
 
       let activeId = null;
-      let turboOn = false;
+      let keysDown = false;
+      let timer = null;
 
       const setMacroKeys = (down) => {
+        if (keysDown === down) return;
+        keysDown = down;
         for (const k of m.keys) pressRef(k, down ? +1 : -1);
+        markDirty(true);
       };
 
       btn.addEventListener("pointerdown", (e) => {
-        if (editingLayout) return;
+        if (!acceptsInput() || activeId !== null) return;
         e.preventDefault();
         btn.setPointerCapture(e.pointerId);
         activeId = e.pointerId;
         btn.classList.add("pressed");
         vibrate(12);
+        setMacroKeys(true);
 
         if (m.turbo) {
-          turboOn = true;
-          setMacroKeys(true);
           const intervalMs = Math.max(20, Math.round(500 / clamp(m.hz || 12, 4, 25)));
-          const timer = setInterval(() => {
-            turboOn = !turboOn;
-            setMacroKeys(turboOn);
-          }, intervalMs);
-          activeTurboTimers.set(m.id, timer);
-        } else {
-          setMacroKeys(true);
+          timer = setInterval(() => setMacroKeys(!keysDown), intervalMs);
         }
       });
 
-      const stopMacro = (e) => {
-        if (e.pointerId !== activeId) return;
+      const releaseMacro = () => {
+        if (activeId === null) return;
         activeId = null;
+        if (timer !== null) clearInterval(timer);
+        timer = null;
         btn.classList.remove("pressed");
-        if (m.turbo) {
-          const timer = activeTurboTimers.get(m.id);
-          if (timer) {
-            clearInterval(timer);
-            activeTurboTimers.delete(m.id);
-          }
-          if (turboOn) {
-            turboOn = false;
-            setMacroKeys(false);
-          }
-        } else {
-          setMacroKeys(false);
-        }
+        setMacroKeys(false);
+      };
+      const stopMacro = (e) => {
+        if (e.pointerId === activeId) releaseMacro();
       };
 
       btn.addEventListener("pointerup", stopMacro);
       btn.addEventListener("pointercancel", stopMacro);
+      btn.addEventListener("lostpointercapture", stopMacro);
+      macroReleases.add(releaseMacro);
+      inputReleases.add(releaseMacro);
       macroLayer.appendChild(btn);
 
       // 2. 设置面板中的列表项
       const row = document.createElement("div");
       row.className = "macro-item";
-      row.innerHTML = `
-        <div>
-          <strong>${m.name}</strong>
-          <span class="muted" style="margin-left:6px;">${m.keys.join("+")}${m.turbo ? ` · 连发 ${m.hz}Hz` : ""}</span>
-        </div>
-        <button class="pill danger" data-del-macro="${m.id}">删除</button>
-      `;
-      row.querySelector("[data-del-macro]").addEventListener("click", () => {
+      const details = document.createElement("div");
+      const name = document.createElement("strong");
+      name.textContent = m.name;
+      const summary = document.createElement("span");
+      summary.className = "muted";
+      summary.style.marginLeft = "6px";
+      summary.textContent = m.keys.join("+") + (m.turbo ? ` · 连发 ${m.hz}Hz` : "");
+      details.append(name, summary);
+      const remove = document.createElement("button");
+      remove.className = "pill danger";
+      remove.textContent = "删除";
+      row.append(details, remove);
+      remove.addEventListener("click", () => {
         config.macros = config.macros.filter((x) => x.id !== m.id);
         for (const p of Object.keys(config.layouts)) delete config.layouts[p][m.id];
         saveConfig();
@@ -786,6 +852,7 @@
   let lastRawGamma = 0;
 
   function onDeviceOrientation(e) {
+    if (!acceptsInput()) return;
     if (e.beta == null || e.gamma == null) return;
     lastRawBeta = e.beta;
     lastRawGamma = e.gamma;
@@ -869,6 +936,7 @@
   // ---------- 顶栏与设置抽屉绑定 ----------
   presetSelect.value = config.preset;
   presetSelect.addEventListener("change", () => {
+    releaseAllInput();
     config.preset = presetSelect.value;
     if (config.preset === "racing" && !config.analogTriggers) {
       config.analogTriggers = true;
@@ -880,14 +948,17 @@
   });
 
   document.getElementById("btn-left-type").addEventListener("click", () => {
+    releaseAllInput();
     config.leftMode = config.leftMode === "stick" ? "dpad" : "stick";
-    clearDpad();
     saveConfig();
     applyAllLayouts();
   });
 
   const settingsBackdrop = document.getElementById("settings-backdrop");
-  document.getElementById("btn-settings").addEventListener("click", () => settingsBackdrop.classList.remove("hidden"));
+  document.getElementById("btn-settings").addEventListener("click", () => {
+    releaseAllInput();
+    settingsBackdrop.classList.remove("hidden");
+  });
   document.getElementById("btn-close-settings").addEventListener("click", () => settingsBackdrop.classList.add("hidden"));
   settingsBackdrop.addEventListener("click", (e) => {
     if (e.target === settingsBackdrop) settingsBackdrop.classList.add("hidden");
@@ -981,11 +1052,11 @@
   });
 
   // 切后台自动复位防卡键
-  window.addEventListener("visibilitychange", () => {
-    if (document.hidden && ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: "reset" }));
-    }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) releaseAllInput();
   });
+  window.addEventListener("pagehide", releaseAllInput);
+  window.addEventListener("blur", releaseAllInput);
 
   // 初始化
   applyAllLayouts();
